@@ -76,9 +76,15 @@ export default defineSchema({
 		// the caller for every mutation that routes through it. Cleared by moderation.unsuspendUser.
 		suspendedAt: v.optional(v.number()),
 		suspendedReason: v.optional(v.string()),
+		// CL-826: Club of Clubs support staff. While true, this person is a Guide member of every
+		// open Club of Clubs, including ones created later (cocModel.createCocGroup), so they can
+		// message and help every group's Guides. Ops-only (clubs.setCocSupport); deliberately
+		// separate from `globalRole`, which must not be branched on in member flows.
+		cocSupport: v.optional(v.boolean()),
 		updatedAt: v.number()
 	})
 		.index('by_auth_user_id', ['authUserId'])
+		.index('by_coc_support', ['cocSupport'])
 		.index('by_username', ['username'])
 		.index('by_profile_image_media_asset', ['profileImageMediaAssetId'])
 		// Pending notification emails not reminded about yet, oldest first (the reminder cron).
@@ -239,6 +245,10 @@ export default defineSchema({
 		// Set together with `leftAt` when a Guide removes this member (PRD 6.2.5).
 		kickReason: v.optional(v.string()),
 		kickedByProfileId: v.optional(v.id('profiles')),
+		// CL-826: this row exists only because the profile is Club of Clubs support staff
+		// (profiles.cocSupport). Turning support off closes exactly these rows, and they don't make
+		// the person an application reviewer (reviewAssignmentModel.listEligibleGuideProfileIds).
+		grantedByCocSupport: v.optional(v.boolean()),
 		createdAt: v.number()
 	})
 		.index('by_club', ['clubId'])

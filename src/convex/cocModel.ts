@@ -36,6 +36,33 @@ const countMemberClubs = async (ctx: MutationCtx, cocGroupId: Id<'clubs'>) => {
 	return memberClubs.length;
 };
 
+// CL-826: Club of Clubs support staff (profiles.cocSupport). They are Guide members of every
+// open Club of Clubs, so they never decide whether a group is still in use (see
+// moveClubToCocGroup) and are never moved between groups along with a club.
+const listCocSupportProfileIds = async (ctx: MutationCtx) => {
+	const supportProfiles = await ctx.db
+		.query('profiles')
+		.withIndex('by_coc_support', (q) => q.eq('cocSupport', true))
+		.collect();
+	return supportProfiles.map((profile) => profile._id);
+};
+
+const listOpenCocGroups = async (ctx: MutationCtx) => {
+	const cocGroups = await ctx.db
+		.query('clubs')
+		.withIndex('by_kind', (q) => q.eq('kind', 'coc'))
+		.collect();
+	return cocGroups.filter((group) => !group.abandonedAt);
+};
+
+const requireGuideRole = async (ctx: MutationCtx) => {
+	const guideRole = await getClubRoleByKey(ctx, 'guide');
+	if (!guideRole) {
+		throw new Error('Default role guide is not configured');
+	}
+	return guideRole;
+};
+
 const findCompatibleCocGroup = async (
 	ctx: MutationCtx,
 	timezoneOffset: number
@@ -100,6 +127,16 @@ const createCocGroup = async (
 	if (!created) {
 		throw new Error('Failed to create Club of Clubs group');
 	}
+
+	const supportProfileIds = await listCocSupportProfileIds(ctx);
+	if (supportProfileIds.length) {
+		const guideRole = await requireGuideRole(ctx);
+		for (const profileId of supportProfileIds) {
+			await addGuideToCocGroup(ctx, cocGroupId, profileId, guideRole._id, now, {
+				grantedByCocSupport: true
+			});
+		}
+	}
 	return created;
 };
 
@@ -142,11 +179,16 @@ export const addGuideToCocGroup = async (
 	cocGroupId: Id<'clubs'>,
 	profileId: Id<'profiles'>,
 	guideRoleId: Id<'clubRoles'>,
-	now: number = Date.now()
+	now: number = Date.now(),
+	options: { grantedByCocSupport?: boolean } = {}
 ) => {
 	const existingMembership = await getMembershipByProfileId(ctx, cocGroupId, profileId);
 	if (existingMembership) {
-		return;
+		// A support-only row becomes an ordinary one once they're here as a club's Guide.
+		if (existingMembership.grantedByCocSupport && !options.grantedByCocSupport) {
+			await ctx.db.patch(existingMembership._id, { grantedByCocSupport: undefined });
+		}
+		return false;
 	}
 
 	const profile = await ctx.db.get(profileId);
@@ -159,8 +201,10 @@ export const addGuideToCocGroup = async (
 		lastName: profile?.lastName,
 		username: profile?.username,
 		coverPhotoUrl: profile?.coverPhotoUrl,
+		...(options.grantedByCocSupport ? { grantedByCocSupport: true } : {}),
 		createdAt: now
 	});
+	return true;
 };
 
 // Called once, at club launch (createClub / createClubFromApplication). Finds a compatible CoC
@@ -271,6 +315,7 @@ export const moveClubToCocGroup = async (
 	const guideProfileIds = clubMembers
 		.filter((member) => !member.leftAt && member.roleId === guideRole._id)
 		.map((member) => member.profileId);
+	const supportProfileIds = new Set<Id<'profiles'>>(await listCocSupportProfileIds(ctx));
 
 	let guidesRemovedFromSource = 0;
 	let sourceAbandoned = false;
@@ -295,6 +340,13 @@ export const moveClubToCocGroup = async (
 			}
 
 			const sourceMembership = await getMembershipByProfileId(ctx, sourceGroupId, profileId);
+			// Support staff stay in every group; from now on they're here only as support.
+			if (supportProfileIds.has(profileId)) {
+				if (sourceMembership && !sourceMembership.grantedByCocSupport) {
+					await ctx.db.patch(sourceMembership._id, { grantedByCocSupport: true });
+				}
+				continue;
+			}
 			if (sourceMembership) {
 				await ctx.db.patch(sourceMembership._id, { leftAt: now });
 				guidesRemovedFromSource += 1;
@@ -310,7 +362,10 @@ export const moveClubToCocGroup = async (
 				.query('clubMembers')
 				.withIndex('by_club', (q) => q.eq('clubId', sourceGroupId))
 				.collect();
-			const hasActiveMembers = sourceMembers.some((member) => !member.leftAt);
+			const activeSourceMembers = sourceMembers.filter((member) => !member.leftAt);
+			const hasActiveMembers = activeSourceMembers.some(
+				(member) => !supportProfileIds.has(member.profileId)
+			);
 			if (!hasActiveMembers) {
 				await ctx.db.patch(sourceGroupId, {
 					abandonedAt: now,
@@ -318,6 +373,19 @@ export const moveClubToCocGroup = async (
 					updatedAt: now
 				});
 				sourceAbandoned = true;
+				// Only support staff are left: close their memberships too, so an abandoned group
+				// doesn't linger in their club list.
+				for (const member of activeSourceMembers) {
+					await ctx.db.patch(member._id, { leftAt: now });
+					const profile = await ctx.db.get(member.profileId);
+					if (profile?.activeClubId === sourceGroupId) {
+						const inTarget = await getMembershipByProfileId(ctx, target._id, profile._id);
+						await ctx.db.patch(profile._id, {
+							activeClubId: inTarget ? target._id : undefined,
+							updatedAt: now
+						});
+					}
+				}
 			}
 		}
 	}
@@ -331,4 +399,90 @@ export const moveClubToCocGroup = async (
 		guidesRemovedFromSource,
 		sourceAbandoned
 	};
+};
+
+// CL-826, ops-only: makes `profileId` Club of Clubs support staff (or stops it). Run via
+// `npx convex run clubs:setCocSupport '{"profileId": "...", "enabled": true}'`.
+//
+// - enabled: sets profiles.cocSupport and adds them as a Guide to every open Club of Clubs they
+//   aren't already in (rows marked grantedByCocSupport). A Learner row they already hold in a
+//   group is promoted to Guide. New groups pick them up in createCocGroup. Safe to run again.
+// - disabled: clears the flag and closes only the rows support created, keeping any group where
+//   they also guide a member club. A no-op for a profile that isn't support staff, so it can
+//   never take away membership someone holds for another reason.
+export const setCocSupport = async (
+	ctx: MutationCtx,
+	profileId: Id<'profiles'>,
+	enabled: boolean
+) => {
+	const profile = await ctx.db.get(profileId);
+	if (!profile) {
+		throw new Error('Profile not found');
+	}
+	if (profile.parentProfileId) {
+		throw new Error('Child accounts cannot be Club of Clubs support');
+	}
+
+	const now = Date.now();
+	const guideRole = await requireGuideRole(ctx);
+	const cocGroups = await listOpenCocGroups(ctx);
+
+	if (enabled) {
+		await ctx.db.patch(profileId, { cocSupport: true, updatedAt: now });
+		let joined = 0;
+		for (const group of cocGroups) {
+			const existing = await getMembershipByProfileId(ctx, group._id, profileId);
+			if (existing) {
+				if (existing.roleId !== guideRole._id) {
+					// The Guide role comes from support, so undoing support closes this row.
+					await ctx.db.patch(existing._id, { roleId: guideRole._id, grantedByCocSupport: true });
+				}
+				continue;
+			}
+			await addGuideToCocGroup(ctx, group._id, profileId, guideRole._id, now, {
+				grantedByCocSupport: true
+			});
+			joined += 1;
+		}
+		return { enabled: true, groups: cocGroups.length, joined, left: 0 };
+	}
+
+	if (!profile.cocSupport) {
+		return { enabled: false, groups: cocGroups.length, joined: 0, left: 0 };
+	}
+	await ctx.db.patch(profileId, { cocSupport: undefined, updatedAt: now });
+	let left = 0;
+	let activeClubCleared = false;
+	for (const group of cocGroups) {
+		const membership = await getMembershipByProfileId(ctx, group._id, profileId);
+		if (!membership?.grantedByCocSupport) {
+			continue;
+		}
+		const memberClubs = await ctx.db
+			.query('clubs')
+			.withIndex('by_coc_group', (q) => q.eq('cocGroupId', group._id))
+			.collect();
+		const guidesMemberClub = (
+			await Promise.all(
+				memberClubs.map(async (club) => {
+					const clubMembership = await getMembershipByProfileId(ctx, club._id, profileId);
+					return clubMembership?.roleId === guideRole._id;
+				})
+			)
+		).some(Boolean);
+		if (guidesMemberClub) {
+			// They'd be here as a normal Guide anyway: keep the row, as an ordinary membership.
+			await ctx.db.patch(membership._id, { grantedByCocSupport: undefined });
+			continue;
+		}
+		await ctx.db.patch(membership._id, { leftAt: now });
+		left += 1;
+		if (profile.activeClubId === group._id) {
+			activeClubCleared = true;
+		}
+	}
+	if (activeClubCleared) {
+		await ctx.db.patch(profileId, { activeClubId: undefined, updatedAt: now });
+	}
+	return { enabled: false, groups: cocGroups.length, joined: 0, left };
 };

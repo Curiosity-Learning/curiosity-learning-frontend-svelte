@@ -202,7 +202,7 @@ export const getReviewWindowState = query({
 // pool is computed once per assignment run instead of once per pending application — previously
 // this also did a non-indexed `.filter()` over the entire clubMembers table (convex_rules.txt);
 // it now uses the `by_role` index.
-const listEligibleGuideProfileIds = async (ctx: MutationCtx): Promise<Id<'profiles'>[]> => {
+export const listEligibleGuideProfileIds = async (ctx: MutationCtx): Promise<Id<'profiles'>[]> => {
 	const guideRole = await ctx.db
 		.query('clubRoles')
 		.withIndex('by_key', (q) => q.eq('key', 'guide'))
@@ -213,7 +213,10 @@ const listEligibleGuideProfileIds = async (ctx: MutationCtx): Promise<Id<'profil
 		.query('clubMembers')
 		.withIndex('by_role', (q) => q.eq('roleId', guideRole._id))
 		.collect();
-	const activeMemberships = memberships.filter((membership) => !membership.leftAt);
+	// Club of Clubs support rows (CL-826) give access to help Guides, not a reviewer seat.
+	const activeMemberships = memberships.filter(
+		(membership) => !membership.leftAt && !membership.grantedByCocSupport
+	);
 
 	// Independent club lookups, deduped and batched instead of a sequential get per membership.
 	const clubIds = [...new Set(activeMemberships.map((membership) => membership.clubId))];
