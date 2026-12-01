@@ -1451,6 +1451,12 @@ export const setCocSupport = internalMutation({
 		profileId: v.id('profiles'),
 		enabled: v.boolean()
 	},
+	returns: v.object({
+		enabled: v.boolean(),
+		groups: v.number(),
+		joined: v.number(),
+		left: v.number()
+	}),
 	handler: async (ctx, args) => {
 		return await setCocSupportModel(ctx, args.profileId, args.enabled);
 	}

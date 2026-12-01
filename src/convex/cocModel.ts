@@ -132,7 +132,9 @@ const createCocGroup = async (
 	if (supportProfileIds.length) {
 		const guideRole = await requireGuideRole(ctx);
 		for (const profileId of supportProfileIds) {
-			await addGuideToCocGroup(ctx, cocGroupId, profileId, guideRole._id, now);
+			await addGuideToCocGroup(ctx, cocGroupId, profileId, guideRole._id, now, {
+				grantedByCocSupport: true
+			});
 		}
 	}
 	return created;
@@ -177,11 +179,12 @@ export const addGuideToCocGroup = async (
 	cocGroupId: Id<'clubs'>,
 	profileId: Id<'profiles'>,
 	guideRoleId: Id<'clubRoles'>,
-	now: number = Date.now()
+	now: number = Date.now(),
+	options: { grantedByCocSupport?: boolean } = {}
 ) => {
 	const existingMembership = await getMembershipByProfileId(ctx, cocGroupId, profileId);
 	if (existingMembership) {
-		return;
+		return false;
 	}
 
 	const profile = await ctx.db.get(profileId);
@@ -194,8 +197,10 @@ export const addGuideToCocGroup = async (
 		lastName: profile?.lastName,
 		username: profile?.username,
 		coverPhotoUrl: profile?.coverPhotoUrl,
+		...(options.grantedByCocSupport ? { grantedByCocSupport: true } : {}),
 		createdAt: now
 	});
+	return true;
 };
 
 // Called once, at club launch (createClub / createClubFromApplication). Finds a compatible CoC
@@ -367,7 +372,11 @@ export const moveClubToCocGroup = async (
 					await ctx.db.patch(member._id, { leftAt: now });
 					const profile = await ctx.db.get(member.profileId);
 					if (profile?.activeClubId === sourceGroupId) {
-						await ctx.db.patch(profile._id, { activeClubId: target._id, updatedAt: now });
+						const inTarget = await getMembershipByProfileId(ctx, target._id, profile._id);
+						await ctx.db.patch(profile._id, {
+							activeClubId: inTarget ? target._id : undefined,
+							updatedAt: now
+						});
 					}
 				}
 			}
@@ -389,9 +398,11 @@ export const moveClubToCocGroup = async (
 // `npx convex run clubs:setCocSupport '{"profileId": "...", "enabled": true}'`.
 //
 // - enabled: sets profiles.cocSupport and adds them as a Guide to every open Club of Clubs they
-//   aren't already in. New groups pick them up in createCocGroup. Safe to run again.
-// - disabled: clears the flag and closes their membership in every Club of Clubs, except groups
-//   where they also guide a member club (they'd be there as a normal Guide anyway).
+//   aren't already in (rows marked grantedByCocSupport). A Learner row they already hold in a
+//   group is promoted to Guide. New groups pick them up in createCocGroup. Safe to run again.
+// - disabled: clears the flag and closes only the rows support created, keeping any group where
+//   they also guide a member club. A no-op for a profile that isn't support staff, so it can
+//   never take away membership someone holds for another reason.
 export const setCocSupport = async (
 	ctx: MutationCtx,
 	profileId: Id<'profiles'>,
@@ -413,21 +424,30 @@ export const setCocSupport = async (
 		await ctx.db.patch(profileId, { cocSupport: true, updatedAt: now });
 		let joined = 0;
 		for (const group of cocGroups) {
-			if (await getMembershipByProfileId(ctx, group._id, profileId)) {
+			const existing = await getMembershipByProfileId(ctx, group._id, profileId);
+			if (existing) {
+				if (existing.roleId !== guideRole._id) {
+					await ctx.db.patch(existing._id, { roleId: guideRole._id });
+				}
 				continue;
 			}
-			await addGuideToCocGroup(ctx, group._id, profileId, guideRole._id, now);
+			await addGuideToCocGroup(ctx, group._id, profileId, guideRole._id, now, {
+				grantedByCocSupport: true
+			});
 			joined += 1;
 		}
 		return { enabled: true, groups: cocGroups.length, joined, left: 0 };
 	}
 
+	if (!profile.cocSupport) {
+		return { enabled: false, groups: cocGroups.length, joined: 0, left: 0 };
+	}
 	await ctx.db.patch(profileId, { cocSupport: undefined, updatedAt: now });
 	let left = 0;
 	let activeClubCleared = false;
 	for (const group of cocGroups) {
 		const membership = await getMembershipByProfileId(ctx, group._id, profileId);
-		if (!membership) {
+		if (!membership?.grantedByCocSupport) {
 			continue;
 		}
 		const memberClubs = await ctx.db
@@ -443,6 +463,8 @@ export const setCocSupport = async (
 			)
 		).some(Boolean);
 		if (guidesMemberClub) {
+			// They'd be here as a normal Guide anyway: keep the row, as an ordinary membership.
+			await ctx.db.patch(membership._id, { grantedByCocSupport: undefined });
 			continue;
 		}
 		await ctx.db.patch(membership._id, { leftAt: now });

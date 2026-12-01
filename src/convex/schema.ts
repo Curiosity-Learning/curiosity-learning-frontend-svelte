@@ -245,6 +245,10 @@ export default defineSchema({
 		// Set together with `leftAt` when a Guide removes this member (PRD 6.2.5).
 		kickReason: v.optional(v.string()),
 		kickedByProfileId: v.optional(v.id('profiles')),
+		// CL-826: this row exists only because the profile is Club of Clubs support staff
+		// (profiles.cocSupport). Turning support off closes exactly these rows, and they don't make
+		// the person an application reviewer (reviewAssignmentModel.listEligibleGuideProfileIds).
+		grantedByCocSupport: v.optional(v.boolean()),
 		createdAt: v.number()
 	})
 		.index('by_club', ['clubId'])

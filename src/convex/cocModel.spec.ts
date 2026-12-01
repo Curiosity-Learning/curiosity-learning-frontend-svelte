@@ -5,6 +5,7 @@ import schema from './schema';
 import type { Id } from './_generated/dataModel';
 import type { MutationCtx } from './_generated/server';
 import { approximateTimezoneOffsetFromLongitude } from './cocModel';
+import { listEligibleGuideProfileIds } from './reviewAssignmentModel';
 
 const modules = import.meta.glob('./**/*.ts');
 
@@ -514,11 +515,11 @@ describe('clubs.setCocSupport (CL-826)', () => {
 		expect(first).toMatchObject({ enabled: true, groups: 2, joined: 2 });
 		expect(await activeCocGroupIds(t, support)).toEqual([lisbonGroupId, tokyoGroupId].sort());
 
-		const guideRoleId = await t.run(async (ctx) => {
+		const guideRoleId = await t.run(async (ctx: MutationCtx) => {
 			const role = await ctx.db
 				.query('clubRoles')
-				.filter((q) => q.eq(q.field('key'), 'guide'))
-				.first();
+				.withIndex('by_key', (q) => q.eq('key', 'guide'))
+				.unique();
 			return role!._id;
 		});
 		const supportMembership = await t.run((ctx) =>
@@ -638,6 +639,110 @@ describe('clubs.setCocSupport (CL-826)', () => {
 			.withIdentity({ subject: 'guide-c' })
 			.mutation(api.clubs.createClub, { name: 'Seattle Club', locationLongitude: -122.3 });
 		expect(await activeCocGroupIds(t, support)).not.toContain(await groupOf(t, seattle.clubId));
+	});
+
+	it('does not make support staff application reviewers', async () => {
+		const t = convexTest(schema, modules);
+		await seedRoles(t);
+		const guideA = await seedProfile(t, 'guide-a');
+		const support = await seedProfile(t, 'support');
+		await t
+			.withIdentity({ subject: 'guide-a' })
+			.mutation(api.clubs.createClub, { name: 'Lisbon Club', locationLongitude: -9.14 });
+		await t.mutation(internal.clubs.setCocSupport, { profileId: support, enabled: true });
+
+		const eligible = await t.run((ctx: MutationCtx) => listEligibleGuideProfileIds(ctx));
+		expect(eligible).toContain(guideA);
+		expect(eligible).not.toContain(support);
+	});
+
+	it('leaves memberships it did not grant alone', async () => {
+		const t = convexTest(schema, modules);
+		await seedRoles(t);
+		await seedProfile(t, 'guide-a');
+		const formerGuide = await seedProfile(t, 'former-guide');
+		const lisbon = await t
+			.withIdentity({ subject: 'guide-a' })
+			.mutation(api.clubs.createClub, { name: 'Lisbon Club', locationLongitude: -9.14 });
+		const lisbonGroupId = await groupOf(t, lisbon.clubId);
+		const roleIds = await t.run(async (ctx: MutationCtx) => {
+			const guide = await ctx.db
+				.query('clubRoles')
+				.withIndex('by_key', (q) => q.eq('key', 'guide'))
+				.unique();
+			const learner = await ctx.db
+				.query('clubRoles')
+				.withIndex('by_key', (q) => q.eq('key', 'learner'))
+				.unique();
+			return { guide: guide!._id, learner: learner!._id };
+		});
+		// Someone already in the group on their own (e.g. a former club Guide who stayed).
+		await t.run((ctx: MutationCtx) =>
+			ctx.db.insert('clubMembers', {
+				clubId: lisbonGroupId,
+				profileId: formerGuide,
+				roleId: roleIds.guide,
+				createdAt: Date.now()
+			})
+		);
+
+		// Disabling a profile that was never support staff changes nothing.
+		const noop = await t.mutation(internal.clubs.setCocSupport, {
+			profileId: formerGuide,
+			enabled: false
+		});
+		expect(noop.left).toBe(0);
+		expect(await activeCocGroupIds(t, formerGuide)).toEqual([lisbonGroupId]);
+
+		// On then off: the membership they already had survives.
+		await t.mutation(internal.clubs.setCocSupport, { profileId: formerGuide, enabled: true });
+		const off = await t.mutation(internal.clubs.setCocSupport, {
+			profileId: formerGuide,
+			enabled: false
+		});
+		expect(off.left).toBe(0);
+		expect(await activeCocGroupIds(t, formerGuide)).toEqual([lisbonGroupId]);
+	});
+
+	it('promotes a Learner row it finds to Guide instead of adding a second row', async () => {
+		const t = convexTest(schema, modules);
+		await seedRoles(t);
+		await seedProfile(t, 'guide-a');
+		const support = await seedProfile(t, 'support');
+		const lisbon = await t
+			.withIdentity({ subject: 'guide-a' })
+			.mutation(api.clubs.createClub, { name: 'Lisbon Club', locationLongitude: -9.14 });
+		const lisbonGroupId = await groupOf(t, lisbon.clubId);
+		const { learner, guide } = await t.run(async (ctx: MutationCtx) => ({
+			learner: (await ctx.db
+				.query('clubRoles')
+				.withIndex('by_key', (q) => q.eq('key', 'learner'))
+				.unique())!._id,
+			guide: (await ctx.db
+				.query('clubRoles')
+				.withIndex('by_key', (q) => q.eq('key', 'guide'))
+				.unique())!._id
+		}));
+		await t.run((ctx: MutationCtx) =>
+			ctx.db.insert('clubMembers', {
+				clubId: lisbonGroupId,
+				profileId: support,
+				roleId: learner,
+				createdAt: Date.now()
+			})
+		);
+
+		await t.mutation(internal.clubs.setCocSupport, { profileId: support, enabled: true });
+		const rows = await t.run((ctx: MutationCtx) =>
+			ctx.db
+				.query('clubMembers')
+				.withIndex('by_club_and_profile', (q) =>
+					q.eq('clubId', lisbonGroupId).eq('profileId', support)
+				)
+				.collect()
+		);
+		expect(rows).toHaveLength(1);
+		expect(rows[0].roleId).toBe(guide);
 	});
 
 	it('refuses child accounts', async () => {
