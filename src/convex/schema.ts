@@ -76,9 +76,15 @@ export default defineSchema({
 		// the caller for every mutation that routes through it. Cleared by moderation.unsuspendUser.
 		suspendedAt: v.optional(v.number()),
 		suspendedReason: v.optional(v.string()),
+		// CL-826: Club of Clubs support staff. While true, this person is a Guide member of every
+		// open Club of Clubs, including ones created later (cocModel.createCocGroup), so they can
+		// message and help every group's Guides. Ops-only (clubs.setCocSupport); deliberately
+		// separate from `globalRole`, which must not be branched on in member flows.
+		cocSupport: v.optional(v.boolean()),
 		updatedAt: v.number()
 	})
 		.index('by_auth_user_id', ['authUserId'])
+		.index('by_coc_support', ['cocSupport'])
 		.index('by_username', ['username'])
 		.index('by_profile_image_media_asset', ['profileImageMediaAssetId'])
 		// Pending notification emails not reminded about yet, oldest first (the reminder cron).

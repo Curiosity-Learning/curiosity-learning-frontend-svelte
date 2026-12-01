@@ -36,6 +36,33 @@ const countMemberClubs = async (ctx: MutationCtx, cocGroupId: Id<'clubs'>) => {
 	return memberClubs.length;
 };
 
+// CL-826: Club of Clubs support staff (profiles.cocSupport). They are Guide members of every
+// open Club of Clubs, so they never decide whether a group is still in use (see
+// moveClubToCocGroup) and are never moved between groups along with a club.
+const listCocSupportProfileIds = async (ctx: MutationCtx) => {
+	const supportProfiles = await ctx.db
+		.query('profiles')
+		.withIndex('by_coc_support', (q) => q.eq('cocSupport', true))
+		.collect();
+	return supportProfiles.map((profile) => profile._id);
+};
+
+const listOpenCocGroups = async (ctx: MutationCtx) => {
+	const cocGroups = await ctx.db
+		.query('clubs')
+		.withIndex('by_kind', (q) => q.eq('kind', 'coc'))
+		.collect();
+	return cocGroups.filter((group) => !group.abandonedAt);
+};
+
+const requireGuideRole = async (ctx: MutationCtx) => {
+	const guideRole = await getClubRoleByKey(ctx, 'guide');
+	if (!guideRole) {
+		throw new Error('Default role guide is not configured');
+	}
+	return guideRole;
+};
+
 const findCompatibleCocGroup = async (
 	ctx: MutationCtx,
 	timezoneOffset: number
@@ -99,6 +126,14 @@ const createCocGroup = async (
 	const created = await ctx.db.get(cocGroupId);
 	if (!created) {
 		throw new Error('Failed to create Club of Clubs group');
+	}
+
+	const supportProfileIds = await listCocSupportProfileIds(ctx);
+	if (supportProfileIds.length) {
+		const guideRole = await requireGuideRole(ctx);
+		for (const profileId of supportProfileIds) {
+			await addGuideToCocGroup(ctx, cocGroupId, profileId, guideRole._id, now);
+		}
 	}
 	return created;
 };
@@ -271,6 +306,7 @@ export const moveClubToCocGroup = async (
 	const guideProfileIds = clubMembers
 		.filter((member) => !member.leftAt && member.roleId === guideRole._id)
 		.map((member) => member.profileId);
+	const supportProfileIds = new Set<Id<'profiles'>>(await listCocSupportProfileIds(ctx));
 
 	let guidesRemovedFromSource = 0;
 	let sourceAbandoned = false;
@@ -282,6 +318,10 @@ export const moveClubToCocGroup = async (
 			.collect();
 
 		for (const profileId of guideProfileIds) {
+			// Support staff belong to every group regardless of which clubs they guide.
+			if (supportProfileIds.has(profileId)) {
+				continue;
+			}
 			const stillGuidesSourceClub = (
 				await Promise.all(
 					remainingSourceClubs.map(async (remaining) => {
@@ -310,7 +350,10 @@ export const moveClubToCocGroup = async (
 				.query('clubMembers')
 				.withIndex('by_club', (q) => q.eq('clubId', sourceGroupId))
 				.collect();
-			const hasActiveMembers = sourceMembers.some((member) => !member.leftAt);
+			const activeSourceMembers = sourceMembers.filter((member) => !member.leftAt);
+			const hasActiveMembers = activeSourceMembers.some(
+				(member) => !supportProfileIds.has(member.profileId)
+			);
 			if (!hasActiveMembers) {
 				await ctx.db.patch(sourceGroupId, {
 					abandonedAt: now,
@@ -318,6 +361,15 @@ export const moveClubToCocGroup = async (
 					updatedAt: now
 				});
 				sourceAbandoned = true;
+				// Only support staff are left: close their memberships too, so an abandoned group
+				// doesn't linger in their club list.
+				for (const member of activeSourceMembers) {
+					await ctx.db.patch(member._id, { leftAt: now });
+					const profile = await ctx.db.get(member.profileId);
+					if (profile?.activeClubId === sourceGroupId) {
+						await ctx.db.patch(profile._id, { activeClubId: target._id, updatedAt: now });
+					}
+				}
 			}
 		}
 	}
@@ -331,4 +383,76 @@ export const moveClubToCocGroup = async (
 		guidesRemovedFromSource,
 		sourceAbandoned
 	};
+};
+
+// CL-826, ops-only: makes `profileId` Club of Clubs support staff (or stops it). Run via
+// `npx convex run clubs:setCocSupport '{"profileId": "...", "enabled": true}'`.
+//
+// - enabled: sets profiles.cocSupport and adds them as a Guide to every open Club of Clubs they
+//   aren't already in. New groups pick them up in createCocGroup. Safe to run again.
+// - disabled: clears the flag and closes their membership in every Club of Clubs, except groups
+//   where they also guide a member club (they'd be there as a normal Guide anyway).
+export const setCocSupport = async (
+	ctx: MutationCtx,
+	profileId: Id<'profiles'>,
+	enabled: boolean
+) => {
+	const profile = await ctx.db.get(profileId);
+	if (!profile) {
+		throw new Error('Profile not found');
+	}
+	if (profile.parentProfileId) {
+		throw new Error('Child accounts cannot be Club of Clubs support');
+	}
+
+	const now = Date.now();
+	const guideRole = await requireGuideRole(ctx);
+	const cocGroups = await listOpenCocGroups(ctx);
+
+	if (enabled) {
+		await ctx.db.patch(profileId, { cocSupport: true, updatedAt: now });
+		let joined = 0;
+		for (const group of cocGroups) {
+			if (await getMembershipByProfileId(ctx, group._id, profileId)) {
+				continue;
+			}
+			await addGuideToCocGroup(ctx, group._id, profileId, guideRole._id, now);
+			joined += 1;
+		}
+		return { enabled: true, groups: cocGroups.length, joined, left: 0 };
+	}
+
+	await ctx.db.patch(profileId, { cocSupport: undefined, updatedAt: now });
+	let left = 0;
+	let activeClubCleared = false;
+	for (const group of cocGroups) {
+		const membership = await getMembershipByProfileId(ctx, group._id, profileId);
+		if (!membership) {
+			continue;
+		}
+		const memberClubs = await ctx.db
+			.query('clubs')
+			.withIndex('by_coc_group', (q) => q.eq('cocGroupId', group._id))
+			.collect();
+		const guidesMemberClub = (
+			await Promise.all(
+				memberClubs.map(async (club) => {
+					const clubMembership = await getMembershipByProfileId(ctx, club._id, profileId);
+					return clubMembership?.roleId === guideRole._id;
+				})
+			)
+		).some(Boolean);
+		if (guidesMemberClub) {
+			continue;
+		}
+		await ctx.db.patch(membership._id, { leftAt: now });
+		left += 1;
+		if (profile.activeClubId === group._id) {
+			activeClubCleared = true;
+		}
+	}
+	if (activeClubCleared) {
+		await ctx.db.patch(profileId, { activeClubId: undefined, updatedAt: now });
+	}
+	return { enabled: false, groups: cocGroups.length, joined: 0, left };
 };

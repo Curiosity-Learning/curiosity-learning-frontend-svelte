@@ -30,7 +30,8 @@ import { mediaKindValidator, mediaStorageProviderValidator } from './mediaModel'
 import {
 	addNewGuideToClubsCocGroup,
 	assignClubToCocGroup,
-	moveClubToCocGroup as moveClubToCocGroupModel
+	moveClubToCocGroup as moveClubToCocGroupModel,
+	setCocSupport as setCocSupportModel
 } from './cocModel';
 import { clearPendingClubJoinsForProfile } from './pendingClubJoinsModel';
 
@@ -1438,5 +1439,19 @@ export const moveClubToCocGroup = internalMutation({
 		return await moveClubToCocGroupModel(ctx, args.clubId, args.targetCocGroupId, {
 			ignoreCapacity: args.ignoreCapacity
 		});
+	}
+});
+
+// Ops-only (CLI, CL-826): make a profile Club of Clubs support staff, a Guide member of every
+// open Club of Clubs now and of every new one. `enabled: false` undoes it. See
+// cocModel.setCocSupport.
+// `npx convex run clubs:setCocSupport '{"profileId": "...", "enabled": true}' --prod`
+export const setCocSupport = internalMutation({
+	args: {
+		profileId: v.id('profiles'),
+		enabled: v.boolean()
+	},
+	handler: async (ctx, args) => {
+		return await setCocSupportModel(ctx, args.profileId, args.enabled);
 	}
 });
