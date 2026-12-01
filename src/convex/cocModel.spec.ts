@@ -603,6 +603,14 @@ describe('clubs.setCocSupport (CL-826)', () => {
 		});
 		expect(result).toMatchObject({ guidesRemovedFromSource: 0, sourceAbandoned: false });
 		expect(await activeCocGroupIds(t, support)).toEqual([lisbonGroupId, tokyoGroupId].sort());
+
+		// They're in Tokyo only as support now, so undoing support takes them out of it.
+		const off = await t.mutation(internal.clubs.setCocSupport, {
+			profileId: support,
+			enabled: false
+		});
+		expect(off.left).toBe(1);
+		expect(await activeCocGroupIds(t, support)).toEqual([lisbonGroupId]);
 	});
 
 	it('disabling leaves every group except ones where they guide a member club', async () => {

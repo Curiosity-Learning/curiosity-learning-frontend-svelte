@@ -184,6 +184,10 @@ export const addGuideToCocGroup = async (
 ) => {
 	const existingMembership = await getMembershipByProfileId(ctx, cocGroupId, profileId);
 	if (existingMembership) {
+		// A support-only row becomes an ordinary one once they're here as a club's Guide.
+		if (existingMembership.grantedByCocSupport && !options.grantedByCocSupport) {
+			await ctx.db.patch(existingMembership._id, { grantedByCocSupport: undefined });
+		}
 		return false;
 	}
 
@@ -323,10 +327,6 @@ export const moveClubToCocGroup = async (
 			.collect();
 
 		for (const profileId of guideProfileIds) {
-			// Support staff belong to every group regardless of which clubs they guide.
-			if (supportProfileIds.has(profileId)) {
-				continue;
-			}
 			const stillGuidesSourceClub = (
 				await Promise.all(
 					remainingSourceClubs.map(async (remaining) => {
@@ -340,6 +340,13 @@ export const moveClubToCocGroup = async (
 			}
 
 			const sourceMembership = await getMembershipByProfileId(ctx, sourceGroupId, profileId);
+			// Support staff stay in every group; from now on they're here only as support.
+			if (supportProfileIds.has(profileId)) {
+				if (sourceMembership && !sourceMembership.grantedByCocSupport) {
+					await ctx.db.patch(sourceMembership._id, { grantedByCocSupport: true });
+				}
+				continue;
+			}
 			if (sourceMembership) {
 				await ctx.db.patch(sourceMembership._id, { leftAt: now });
 				guidesRemovedFromSource += 1;
@@ -427,7 +434,8 @@ export const setCocSupport = async (
 			const existing = await getMembershipByProfileId(ctx, group._id, profileId);
 			if (existing) {
 				if (existing.roleId !== guideRole._id) {
-					await ctx.db.patch(existing._id, { roleId: guideRole._id });
+					// The Guide role comes from support, so undoing support closes this row.
+					await ctx.db.patch(existing._id, { roleId: guideRole._id, grantedByCocSupport: true });
 				}
 				continue;
 			}
