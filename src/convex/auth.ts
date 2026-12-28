@@ -240,6 +240,7 @@ export const createAuth = (ctx: GenericCtx<GenericDataModel>) =>
 				// one, not resetting it: the email says so (CL-807). Undefined when we cannot tell.
 				const hasPassword = 'runQuery' in ctx ? await hasPasswordAccount(ctx, user.id) : undefined;
 				await sendEmail({
+					ctx,
 					type: 'password-reset',
 					to: user.email,
 					...passwordResetEmail({ url, token, hasPassword })
@@ -269,6 +270,7 @@ export const createAuth = (ctx: GenericCtx<GenericDataModel>) =>
 				overrideDefaultEmailVerification: true,
 				sendVerificationOTP: async ({ email, otp, type }) => {
 					await sendEmail({
+						ctx,
 						type: 'verification-otp',
 						to: email,
 						...verificationOtpEmail({ otp, type })
@@ -318,6 +320,7 @@ export const createAuth = (ctx: GenericCtx<GenericDataModel>) =>
 					// Like every emailed link, through the /auth/link interstitial (review S1), so a
 					// mail scanner's GET does not consume the token.
 					await sendEmail({
+						ctx,
 						type: 'magic-link',
 						to: email,
 						...magicLinkEmail({ url: pluginVerifyUrlToInterstitial(url, email) ?? url })

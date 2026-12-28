@@ -110,6 +110,23 @@ Configuration (already set up 2026-11-10):
 
 Previews use the dev Resend key, so emails from a preview are really sent, as on shared dev.
 
+## Emails from dev backends
+
+Shared dev, worktrees and previews send **real emails**, so flows like sign-up, consent and chat
+can be tested end to end. Two guards (`src/convex/email/devGuards.ts`) keep the copies of the same
+test data from emailing people in bulk:
+
+- **The nightly maintenance job runs on production only.** Elsewhere it does nothing: no reminder
+  emails, but also no expired-row clean-up or daily review assignment. To test it, run it by hand:
+  `npx convex run crons:runDailyMaintenance '{"runOutsideProduction": true}'`
+- **Each backend sends at most 30 emails a day (UTC).** After that, sends fail with
+  `DEV_EMAIL_LIMIT`; most are logged in `emailDeliveries` as `skipped` (`dev_email_limit`), and all
+  show as `email:skipped` in the Convex logs. To raise it on your backend:
+  `npx convex env set DEV_EMAIL_DAILY_LIMIT 100`
+
+Production is recognised by its deployment name, so neither guard needs any setup. If the
+production deployment is ever replaced, update the name in `devGuards.ts`.
+
 ## Why it is built this way
 
 The first attempt (June 2026) created a backend per worktree but only for Codex/T3 folder paths.

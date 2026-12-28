@@ -6,6 +6,7 @@ import { internalAction, internalMutation, internalQuery } from './_generated/se
 import { getAuthUserEmail } from './authEmail';
 import { CHILD_EMAIL_DOMAIN } from './childAccounts';
 import { profileDisplayName } from './chatModel';
+import { DEV_EMAIL_LIMIT_SKIP_REASON, isDevEmailLimitMessage } from './email/devGuards';
 import { sendEmail } from './email/resend';
 import { applicationReminderEmail, type ApplicationReminderAudience } from './email/templates';
 import { buildUnsubscribeLinks, isEmailSuppressed } from './emailUnsubscribe';
@@ -240,6 +241,9 @@ export const recordReminderDelivery = internalMutation({
 	handler: async (ctx, args) => {
 		await ctx.db.insert('emailDeliveries', {
 			...args,
+			...(isDevEmailLimitMessage(args.error)
+				? { status: 'skipped' as const, skipReason: DEV_EMAIL_LIMIT_SKIP_REASON }
+				: {}),
 			kind: APPLICATION_REMINDER_KIND,
 			createdAt: Date.now()
 		});
@@ -353,6 +357,7 @@ export const sendClosingSoonReminders = internalAction({
 			first = false;
 			try {
 				const { providerMessageId } = await sendEmail({
+					ctx,
 					to: item.to,
 					type: 'application-reminder',
 					headers: links!.headers,
@@ -431,6 +436,7 @@ export const sendClosingSoonPreview = internalAction({
 				unsubscribeUrl: links.pageUrl
 			});
 			await sendEmail({
+				ctx,
 				to: args.to,
 				type: 'application-reminder',
 				headers: links.headers,

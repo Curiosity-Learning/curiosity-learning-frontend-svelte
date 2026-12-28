@@ -308,11 +308,15 @@ async function findOrCreateDeployment(root, slug, current) {
 // worktree. `env get` per key keeps multi-line values (the CloudFront private key) intact.
 function syncBackendEnv(root, name, overrides) {
 	step('Copying backend env vars from the shared dev backend');
-	const listed = convex(root, ['env', 'list'], {
+	// --names-only: a plain `env list` prints NAME=value to people but only NAME to AI agents, which
+	// left agent-created worktrees without any keys (CL-827).
+	const listed = convex(root, ['env', 'list', '--names-only'], {
 		selector: SHARED_DEPLOYMENT,
 		capture: true
 	}).stdout;
-	const names = [...new Set([...listed.matchAll(/^([A-Z][A-Z0-9_]*)=/gm)].map((m) => m[1]))];
+	const names = [...new Set([...listed.matchAll(/^([A-Z][A-Z0-9_]*)\s*$/gm)].map((m) => m[1]))];
+	if (!names.length)
+		fail('Shared dev listed no env vars, so this backend would have no email, sign-in or S3 keys.');
 	const values = {};
 	for (const key of names) {
 		values[key] = convex(root, ['env', 'get', key], {

@@ -13,6 +13,7 @@ import {
 } from './_generated/server';
 import type { MutationCtx, QueryCtx } from './_generated/server';
 import { syntheticEmailForUsername } from './childAccounts';
+import type { EmailCtx } from './email/devGuards';
 import { sendEmail } from './email/resend';
 import { parentConsentEmail } from './email/templates';
 import { reportConvexError } from './monitoring';
@@ -66,11 +67,13 @@ const getPendingJoinCode = (nextPath?: string) => {
 };
 
 const sendParentConsentEmail = async (args: {
+	ctx: EmailCtx;
 	parentEmail: string;
 	childUsername: string;
 	consentUrl: string;
 }) => {
 	await sendEmail({
+		ctx: args.ctx,
 		type: 'parent-consent',
 		to: args.parentEmail,
 		...parentConsentEmail({
@@ -135,6 +138,7 @@ export const registerChild = action({
 				throw new Error('BETTER_AUTH_URL or PUBLIC_CONVEX_SITE_URL is required for consent links');
 			}
 			await sendParentConsentEmail({
+				ctx,
 				parentEmail,
 				childUsername: username,
 				consentUrl: `${baseUrl}/onboarding/parent-consent/${token}`
