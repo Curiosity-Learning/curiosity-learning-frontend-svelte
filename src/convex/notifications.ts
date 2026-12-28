@@ -12,6 +12,7 @@ import {
 import { mintMagicLink } from './magicLinks';
 import { EMAIL_MAGIC_LINK_SECONDS } from '../lib/auth/magic-link';
 import { resolveEmailRecipients, type EmailAudience } from './notificationRouting';
+import { DEV_EMAIL_LIMIT_SKIP_REASON, isDevEmailLimitMessage } from './email/devGuards';
 import { sendEmail } from './email/resend';
 import { notificationEmail } from './email/templates';
 import { getProfileByAuthUserId, requireIdentity, requireProfile } from './permissions';
@@ -234,6 +235,7 @@ export const deliverNotificationEmail = async (
 
 	try {
 		const { providerMessageId } = await sendEmail({
+			ctx,
 			to,
 			type: 'notification',
 			...notificationEmail({
@@ -282,13 +284,16 @@ export const recordEmailDelivery = async (
 	}
 ) => {
 	if (args.result.status === 'skipped') return;
+	const error = args.result.status === 'failed' ? args.result.error : undefined;
+	const overDevLimit = isDevEmailLimitMessage(error);
 	await ctx.db.insert('emailDeliveries', {
 		recipientProfileId: args.recipientProfileId,
 		to: args.result.to,
 		kind: args.kind,
 		subject: args.subject,
-		status: args.result.status,
-		error: args.result.status === 'failed' ? args.result.error : undefined,
+		status: overDevLimit ? 'skipped' : args.result.status,
+		skipReason: overDevLimit ? DEV_EMAIL_LIMIT_SKIP_REASON : undefined,
+		error,
 		providerMessageId:
 			args.result.status === 'sent' ? (args.result.providerMessageId ?? undefined) : undefined,
 		roomId: args.roomId,

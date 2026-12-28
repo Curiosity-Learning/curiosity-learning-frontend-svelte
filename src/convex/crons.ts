@@ -2,6 +2,7 @@ import { cronJobs } from 'convex/server';
 import { v } from 'convex/values';
 import { internal } from './_generated/api';
 import { internalAction } from './_generated/server';
+import { isNonProductionBackend } from './email/devGuards';
 import { reportConvexError } from './monitoring';
 
 // ------------------------------------------------------------------------------------------
@@ -38,10 +39,21 @@ const MAX_EXPIRED_VERIFICATION_PAGES = 50;
 // Single daily entry point that fans out to each maintenance job. Adding a new daily job means
 // adding one more try/catch block here (or, for a job that needs its own schedule/frequency,
 // registering an additional `crons.daily`/`crons.interval` call below) — no other wiring needed.
+//
+// Production only (CL-827): every dev, worktree and preview backend has this cron and a copy of the
+// same test data, so together they sent hundreds of real reminder emails. To test a job on your own
+// backend, run it by hand (its emails are really sent, up to the daily cap in email/devGuards.ts):
+//   npx convex run crons:runDailyMaintenance '{"runOutsideProduction": true}'
+// A new cron registered below that sends email needs the same check.
 export const runDailyMaintenance = internalAction({
-	args: {},
+	args: { runOutsideProduction: v.optional(v.boolean()) },
 	returns: v.null(),
-	handler: async (ctx) => {
+	handler: async (ctx, args) => {
+		if (isNonProductionBackend() && !args.runOutsideProduction) {
+			console.log('cron:runDailyMaintenance:skipped (not production)');
+			return null;
+		}
+
 		try {
 			const summary = await ctx.runAction(internal.childSignup.purgeExpiredChildConsents, {});
 			console.log('cron:runDailyMaintenance:purgeExpiredChildConsents', summary);

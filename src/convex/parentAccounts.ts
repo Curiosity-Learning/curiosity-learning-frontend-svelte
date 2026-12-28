@@ -1278,6 +1278,7 @@ export const sendApprovingAccountSignInLink = internalAction({
 		let result: NotificationEmailResult;
 		try {
 			const { providerMessageId } = await sendEmail({
+				ctx,
 				to: target.email,
 				type: 'magic-link',
 				...content

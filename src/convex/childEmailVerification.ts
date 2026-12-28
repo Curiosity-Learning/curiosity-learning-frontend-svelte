@@ -205,6 +205,7 @@ export const sendChildEmailVerification = internalAction({
 			result = await sendResult(
 				() =>
 					sendEmail({
+						ctx,
 						to: request.email,
 						type: 'child-email-verification',
 						...childEmailVerificationEmail({
@@ -275,7 +276,7 @@ export const sendRoutingChangedNotice = internalAction({
 			childPageUrl: baseUrl ? `${baseUrl}/child/${args.childProfileId}` : undefined
 		});
 		const result = await sendResult(
-			() => sendEmail({ to: recipient.to, type: 'notification', ...content }),
+			() => sendEmail({ ctx, to: recipient.to, type: 'notification', ...content }),
 			recipient.to
 		);
 		await ctx.runMutation(internal.notifications.logEmailDelivery, {
@@ -324,7 +325,7 @@ export const sendParentUnlinkedNotice = internalAction({
 		const content = parentUnlinkedEmail({ childName });
 		for (const address of to) {
 			const result = await sendResult(
-				() => sendEmail({ to: address, type: 'notification', ...content }),
+				() => sendEmail({ ctx, to: address, type: 'notification', ...content }),
 				address
 			);
 			await ctx.runMutation(internal.notifications.logEmailDelivery, {
@@ -534,7 +535,7 @@ export const sendPendingEmailReminder = internalAction({
 			childPageUrl: baseUrl ? `${baseUrl}/child/${args.childProfileId}` : undefined
 		});
 		const result = await sendResult(
-			() => sendEmail({ to: reminder.to, type: 'notification', ...content }),
+			() => sendEmail({ ctx, to: reminder.to, type: 'notification', ...content }),
 			reminder.to
 		);
 		await ctx.runMutation(internal.notifications.logEmailDelivery, {

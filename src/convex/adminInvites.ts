@@ -284,10 +284,11 @@ export const sendAdminInviteEmail = internalAction({
 		email: v.string(),
 		inviterName: v.optional(v.string())
 	},
-	handler: async (_ctx, args) => {
+	handler: async (ctx, args) => {
 		const adminPortalUrl = process.env.ADMIN_APP_ORIGIN?.trim() || undefined;
 		try {
 			await sendEmail({
+				ctx,
 				to: args.email,
 				type: 'admin-invite',
 				...adminInviteEmail({

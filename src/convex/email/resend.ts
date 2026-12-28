@@ -1,6 +1,7 @@
 import type { EmailContent } from './templates';
 import { CHILD_EMAIL_DOMAIN } from '../childAccounts';
 import { reportConvexError } from '../monitoring';
+import { consumeDevEmailAllowance, DevEmailLimitError, type EmailCtx } from './devGuards';
 
 export type TransactionalEmailType =
 	| 'parent-consent'
@@ -20,6 +21,8 @@ export type SendEmailResult = { providerMessageId: string | null };
 // it, so callers that track "was this sent?" (chat.sendChatEmail) can tell the two apart.
 export const sendEmail = async (
 	args: EmailContent & {
+		// Required so that no sender can bypass the daily cap on dev backends (devGuards.ts).
+		ctx: EmailCtx;
 		to: string;
 		type: TransactionalEmailType;
 		// Extra MIME headers, e.g. List-Unsubscribe on application reminders (emailUnsubscribe.ts).
@@ -38,6 +41,8 @@ export const sendEmail = async (
 		if (!apiKey) {
 			throw new Error('RESEND_API_KEY is not set (Convex environment variable).');
 		}
+
+		await consumeDevEmailAllowance(args.ctx);
 
 		const from = process.env.RESEND_FROM ?? 'Curiosity Learning <onboarding@resend.dev>';
 
@@ -64,6 +69,11 @@ export const sendEmail = async (
 		const body = (await response.json().catch(() => null)) as { id?: unknown } | null;
 		return { providerMessageId: typeof body?.id === 'string' ? body.id : null };
 	} catch (error) {
+		if (error instanceof DevEmailLimitError) {
+			// Expected on a dev backend, so not worth a monitoring alert.
+			console.warn(`email:skipped (${args.type})`, error.message);
+			throw error;
+		}
 		await reportConvexError(error, {
 			area: 'email',
 			operation: 'resend:send',

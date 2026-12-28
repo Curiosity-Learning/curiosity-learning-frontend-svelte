@@ -341,13 +341,14 @@ export const sendLeaderInviteEmail = internalAction({
 		clubName: v.string(),
 		inviterName: v.optional(v.string())
 	},
-	handler: async (_ctx, args) => {
+	handler: async (ctx, args) => {
 		// Same base-URL source as parent-consent links (childSignup.ts); when unset the email
 		// still works, it just omits the button.
 		const baseUrl = (process.env.BETTER_AUTH_URL ?? process.env.PUBLIC_CONVEX_SITE_URL)?.trim();
 		const signUpUrl = baseUrl ? `${baseUrl.replace(/\/+$/, '')}/auth/sign-up` : undefined;
 		try {
 			await sendEmail({
+				ctx,
 				to: args.email,
 				type: 'club-leader-invite',
 				...clubLeaderInviteEmail({
